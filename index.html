@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>sc_loading YouTube bridge</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  #player, iframe {
+    position: absolute; top: 50%; left: 50%;
+    width: 100vw; height: 56.25vw; min-width: 177.78vh; min-height: 100vh;
+    transform: translate(-50%, -50%); border: 0; pointer-events: none;
+  }
+  #status { position: absolute; inset: 0; display: grid; place-items: center; color: #888; font: 14px sans-serif; }
+</style>
+</head>
+<body>
+<div id="status">sc_loading YouTube bridge is online.</div>
+<div id="player"></div>
+<script>
+/*
+  sc_loading YouTube bridge.
+
+  WHY: FiveM shows the loading screen from a nui:// address. YouTube now
+  refuses to play embeds that don't come from a normal https website
+  (error 153). This page lives on a free https host (GitHub Pages) and the
+  loading screen loads it in an invisible frame, so YouTube sees a real
+  website and plays normally.
+
+  You never need to edit this file. Upload it once, put its address in
+  sc_loading/html/js/config.js as youtube.bridge, done.
+
+  Used two ways by sc_loading:
+    ?role=bg&id=VIDEO&start=0&end=0   muted, looping background video
+    ?role=music                       audio player driven by the loading screen
+*/
+(function () {
+  'use strict';
+  var q = new URLSearchParams(location.search);
+  var role = q.get('role') || 'bg';
+  var player = null, ready = false, queue = [], timer = null;
+  var loopStart = 0, loopEnd = 0;
+
+  function idOf(raw) {
+    raw = String(raw || '').trim();
+    var m = raw.match(/(?:v=|youtu\.be\/|embed\/|shorts\/|live\/)([\w-]{11})/);
+    return m ? m[1] : (/^[\w-]{11}$/.test(raw) ? raw : null);
+  }
+  function send(ev, data) {
+    data = data || {};
+    data.sc = 'yt'; data.role = role; data.ev = ev;
+    try { parent.postMessage(data, '*'); } catch (e) {}
+  }
+
+  if (window.parent === window) return; // opened directly in a browser: just show the status text
+  document.getElementById('status').style.display = 'none';
+
+  var tag = document.createElement('script');
+  tag.src = 'https://www.youtube.com/iframe_api';
+  tag.onerror = function () { send('error', { code: 'net', why: 'could not reach youtube.com (no internet?)' }); };
+  document.head.appendChild(tag);
+
+  var reasons = {
+    2: 'bad video ID', 5: 'player error', 100: 'video removed or private',
+    101: 'the uploader blocked embedding', 150: 'the uploader blocked embedding',
+    153: 'missing referrer (bridge not on https?)'
+  };
+
+  function info() {
+    var d = {};
+    try {
+      var v = player.getVideoData() || {};
+      d.title = v.title || ''; d.author = v.author || '';
+      d.duration = player.getDuration() || 0;
+      d.current = player.getCurrentTime() || 0;
+    } catch (e) {}
+    return d;
+  }
+
+  var commands = {
+    load: function (m) {
+      var id = idOf(m.id);
+      if (!id) return send('error', { code: 2, why: 'not a YouTube link or ID: ' + m.id });
+      loopStart = m.start || 0; loopEnd = m.end || 0;
+      player.loadVideoById({ videoId: id, startSeconds: loopStart || undefined, endSeconds: loopEnd || undefined });
+      if (m.mute) player.mute(); else player.unMute();
+    },
+    play: function () { player.playVideo(); },
+    pause: function () { player.pauseVideo(); },
+    volume: function (m) { player.setVolume(Math.round(m.value * 100)); if (m.value > 0 && role === 'music') player.unMute(); },
+    seek: function (m) { var d = player.getDuration(); if (d) player.seekTo(d * m.fraction, true); }
+  };
+
+  window.addEventListener('message', function (e) {
+    var m = e.data;
+    if (!m || m.sc !== 'yt-cmd' || !commands[m.cmd]) return;
+    if (!ready) { queue.push(m); return; }
+    try { commands[m.cmd](m); } catch (err) { send('error', { code: 'cmd', why: err.message }); }
+  });
+
+  window.onYouTubeIframeAPIReady = function () {
+    var bgId = role === 'bg' ? idOf(q.get('id')) : null;
+    if (role === 'bg' && !bgId) return send('error', { code: 2, why: 'no valid video ID' });
+    loopStart = parseInt(q.get('start') || '0', 10) || 0;
+    loopEnd = parseInt(q.get('end') || '0', 10) || 0;
+
+    var vars = { autoplay: 1, controls: 0, playsinline: 1, rel: 0, iv_load_policy: 3, disablekb: 1, fs: 0, modestbranding: 1, origin: location.origin };
+    if (role === 'bg') { vars.mute = 1; if (loopStart) vars.start = loopStart; if (loopEnd) vars.end = loopEnd; }
+
+    player = new YT.Player('player', {
+      videoId: bgId || undefined,
+      playerVars: vars,
+      events: {
+        onReady: function () {
+          ready = true;
+          if (role === 'bg') { player.mute(); player.playVideo(); }
+          send('ready');
+          queue.splice(0).forEach(function (m) { commands[m.cmd](m); });
+        },
+        onStateChange: function (e) {
+          var S = YT.PlayerState;
+          if (e.data === S.PLAYING) {
+            send('playing', info());
+            clearInterval(timer);
+            timer = setInterval(function () { send('time', info()); }, 500);
+          } else if (e.data === S.PAUSED) {
+            clearInterval(timer); send('paused', info());
+          } else if (e.data === S.ENDED) {
+            clearInterval(timer);
+            if (role === 'bg') { player.seekTo(loopStart || 0, true); player.playVideo(); }
+            else send('ended');
+          }
+        },
+        onError: function (e) {
+          send('error', { code: e.data, why: reasons[e.data] || ('YouTube error ' + e.data) });
+        }
+      }
+    });
+  };
+})();
+</script>
+</body>
+</html>
