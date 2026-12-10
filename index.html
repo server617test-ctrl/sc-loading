@@ -53,7 +53,44 @@
     try { parent.postMessage(data, '*'); } catch (e) {}
   }
 
-  if (window.parent === window) return; // opened directly in a browser: just show the status text
+  // Opened directly in a browser. With ?test=ID,ID,... it checks whether each
+  // video can play inside the loading screen. Otherwise it just shows that it's online.
+  if (window.parent === window) {
+    var ids = (q.get('test') || '').split(',').map(idOf).filter(Boolean);
+    if (!ids.length) return;
+    var box = document.getElementById('status');
+    box.style.cssText = 'position:static;display:block;padding:24px;color:#ddd;font:15px/1.6 sans-serif;background:#111;min-height:100%';
+    box.innerHTML = '<h2 style="margin:0 0 12px">Can these play on the loading screen?</h2><ol id="res"></ol><div id="slots" style="position:fixed;left:-9999px;top:0"></div>';
+    document.getElementById('player').remove();
+    var t2 = document.createElement('script'); t2.src = 'https://www.youtube.com/iframe_api'; document.head.appendChild(t2);
+    window.onYouTubeIframeAPIReady = function () {
+      ids.forEach(function (id, i) {
+        var li = document.createElement('li'); li.textContent = id + ': checking...';
+        document.getElementById('res').appendChild(li);
+        var slot = document.createElement('div'); slot.id = 'slot' + i;
+        document.getElementById('slots').appendChild(slot);
+        var done = false;
+        var p = new YT.Player(slot.id, { width: 320, height: 180, videoId: id,
+          playerVars: { autoplay: 1, mute: 1, controls: 0, origin: location.origin },
+          events: {
+            onReady: function (e) { e.target.mute(); e.target.playVideo(); },
+            onStateChange: function (e) {
+              if (e.data === YT.PlayerState.PLAYING && !done) {
+                done = true; var d = p.getVideoData() || {};
+                li.innerHTML = '<b style="color:#5c5">OK</b> ' + id + ' - ' + (d.title || '').replace(/</g, '&lt;');
+                p.stopVideo();
+              }
+            },
+            onError: function (e) {
+              done = true;
+              li.innerHTML = '<b style="color:#f66">BLOCKED</b> ' + id + ' - ' + (reasons[e.data] || 'error ' + e.data);
+            }
+          } });
+        setTimeout(function () { if (!done) li.innerHTML = '<b style="color:#fc5">NO ANSWER</b> ' + id + ' - did not start within 20s'; }, 20000);
+      });
+    };
+    return;
+  }
   document.getElementById('status').style.display = 'none';
 
   var tag = document.createElement('script');
