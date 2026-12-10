@@ -83,7 +83,7 @@
             },
             onError: function (e) {
               done = true;
-              li.innerHTML = '<b style="color:#f66">BLOCKED</b> ' + id + ' - ' + (reasons[e.data] || 'error ' + e.data);
+              li.innerHTML = '<b style="color:#f66">BLOCKED</b> ' + id + ' - ' + ({ 2: 'bad video ID', 100: 'video removed or private', 101: 'the uploader blocked embedding', 150: 'the uploader blocked embedding', 152: 'blocked in this region or age-restricted', 153: 'missing referrer' }[e.data] || 'error ' + e.data);
             }
           } });
         setTimeout(function () { if (!done) li.innerHTML = '<b style="color:#fc5">NO ANSWER</b> ' + id + ' - did not start within 20s'; }, 20000);
