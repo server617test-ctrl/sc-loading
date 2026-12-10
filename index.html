@@ -61,6 +61,27 @@
   tag.onerror = function () { send('error', { code: 'net', why: 'could not reach youtube.com (no internet?)' }); };
   document.head.appendChild(tag);
 
+  var started = false, startTimer = null;
+
+  // Hide YouTube's subtitles even on videos that force them on.
+  function noCaptions() {
+    try { player.unloadModule('captions'); } catch (e) {}
+    try { player.unloadModule('cc'); } catch (e) {}
+    try { player.setOption('captions', 'track', {}); } catch (e) {}
+  }
+
+  // If the video hasn't started a few seconds after we asked, autoplay
+  // was most likely blocked; the loading screen then asks for a click.
+  function watchStart() {
+    started = false;
+    clearTimeout(startTimer);
+    startTimer = setTimeout(function () {
+      var st = -2; try { st = player.getPlayerState(); } catch (e) {}
+      if (started || st === 1 || st === 3) return;
+      send('blocked', { state: st });
+    }, 5000);
+  }
+
   var reasons = {
     2: 'bad video ID', 5: 'player error', 100: 'video removed or private',
     101: 'the uploader blocked embedding', 150: 'the uploader blocked embedding',
@@ -85,8 +106,9 @@
       loopStart = m.start || 0; loopEnd = m.end || 0;
       player.loadVideoById({ videoId: id, startSeconds: loopStart || undefined, endSeconds: loopEnd || undefined });
       if (m.mute) player.mute(); else player.unMute();
+      watchStart();
     },
-    play: function () { player.playVideo(); },
+    play: function () { player.playVideo(); watchStart(); },
     pause: function () { player.pauseVideo(); },
     volume: function (m) { player.setVolume(Math.round(m.value * 100)); if (m.value > 0 && role === 'music') player.unMute(); },
     seek: function (m) { var d = player.getDuration(); if (d) player.seekTo(d * m.fraction, true); }
@@ -100,27 +122,33 @@
   });
 
   window.onYouTubeIframeAPIReady = function () {
-    var bgId = role === 'bg' ? idOf(q.get('id')) : null;
-    if (role === 'bg' && !bgId) return send('error', { code: 2, why: 'no valid video ID' });
+    var firstId = idOf(q.get('id'));
+    if (role === 'bg' && !firstId) return send('error', { code: 2, why: 'no valid video ID' });
     loopStart = parseInt(q.get('start') || '0', 10) || 0;
     loopEnd = parseInt(q.get('end') || '0', 10) || 0;
 
-    var vars = { autoplay: 1, controls: 0, playsinline: 1, rel: 0, iv_load_policy: 3, disablekb: 1, fs: 0, modestbranding: 1, origin: location.origin };
+    var vars = { autoplay: 1, cc_load_policy: 0, controls: 0, playsinline: 1, rel: 0, iv_load_policy: 3, disablekb: 1, fs: 0, modestbranding: 1, origin: location.origin };
     if (role === 'bg') { vars.mute = 1; if (loopStart) vars.start = loopStart; if (loopEnd) vars.end = loopEnd; }
 
     player = new YT.Player('player', {
-      videoId: bgId || undefined,
+      videoId: firstId || undefined,
       playerVars: vars,
       events: {
         onReady: function () {
           ready = true;
-          if (role === 'bg') { player.mute(); player.playVideo(); }
+          if (role === 'bg') player.mute();
+          if (firstId) player.playVideo();
+          noCaptions();
           send('ready');
+          watchStart();
           queue.splice(0).forEach(function (m) { commands[m.cmd](m); });
         },
         onStateChange: function (e) {
           var S = YT.PlayerState;
+          send('state', { state: e.data });
           if (e.data === S.PLAYING) {
+            started = true;
+            noCaptions();
             send('playing', info());
             clearInterval(timer);
             timer = setInterval(function () { send('time', info()); }, 500);
