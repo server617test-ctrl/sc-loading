@@ -168,6 +168,7 @@
     if (role === 'bg') { vars.mute = 1; if (loopStart) vars.start = loopStart; if (loopEnd) vars.end = loopEnd; }
 
     player = new YT.Player('player', {
+      host: 'https://www.youtube-nocookie.com',
       videoId: firstId || undefined,
       playerVars: vars,
       events: {
@@ -186,6 +187,7 @@
           if (e.data === S.PLAYING) {
             started = true;
             noCaptions();
+            setTimeout(noCaptions, 500); setTimeout(noCaptions, 2000);
             send('playing', info());
             clearInterval(timer);
             timer = setInterval(function () { send('time', info()); }, 500);
